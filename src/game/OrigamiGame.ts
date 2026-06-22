@@ -31,6 +31,9 @@ export class OrigamiGame {
   private hintBtn: HTMLButtonElement | null = null;
   private nextBtn: HTMLButtonElement | null = null;
 
+  private focusedModelIndex: number = -1;
+  private keyboardHandler: ((e: KeyboardEvent) => void) | null = null;
+
   constructor(container: HTMLElement) {
     this.container = container;
     this.state = {
@@ -77,10 +80,10 @@ export class OrigamiGame {
               <h2 id="question-name">题目名称</h2>
               <p id="question-desc">题目描述</p>
             </div>
-            <div class="svg-container" id="svg-container"></div>
+            <div class="svg-container" id="svg-container" tabindex="0"></div>
             <div class="action-buttons">
-              <button class="btn btn-secondary" id="reset-btn">🔄 重置</button>
-              <button class="btn btn-secondary" id="hint-btn">💡 提示</button>
+              <button class="btn btn-secondary" id="reset-btn">🔄 重置 <kbd>R</kbd></button>
+              <button class="btn btn-secondary" id="hint-btn">💡 提示 <kbd>H</kbd></button>
             </div>
           </div>
 
@@ -88,13 +91,27 @@ export class OrigamiGame {
             <div class="panel-title">🧩 选择正确的3D模型</div>
             <div class="models-container" id="models-container"></div>
             <div class="submit-area">
-              <button class="btn btn-primary" id="submit-btn" disabled>✅ 提交答案</button>
+              <button class="btn btn-primary" id="submit-btn" disabled>✅ 提交答案 <kbd>Enter</kbd></button>
             </div>
           </div>
         </div>
 
+        <div class="keyboard-help">
+          <div class="keyboard-help-title">⌨️ 快捷键</div>
+          <div class="keyboard-help-items">
+            <span class="kbd-group"><kbd>1</kbd>~<kbd>9</kbd> 折叠对应步骤</span>
+            <span class="kbd-group"><kbd>Space</kbd> 折叠下一步</span>
+            <span class="kbd-group"><kbd>Backspace</kbd> 撤销</span>
+            <span class="kbd-group"><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> 选择模型</span>
+            <span class="kbd-group"><kbd>H</kbd> 提示</span>
+            <span class="kbd-group"><kbd>R</kbd> 重置</span>
+            <span class="kbd-group"><kbd>Enter</kbd> 提交</span>
+            <span class="kbd-group"><kbd>N</kbd> 下一题</span>
+          </div>
+        </div>
+
         <div class="game-footer">
-          <button class="btn btn-next" id="next-btn" style="display: none;">➡️ 下一题</button>
+          <button class="btn btn-next" id="next-btn" style="display: none;">➡️ 下一题 <kbd>N</kbd></button>
           <div class="result-message" id="result-message"></div>
         </div>
       </div>
@@ -110,6 +127,146 @@ export class OrigamiGame {
     this.resetBtn?.addEventListener('click', () => this.resetFolds());
     this.hintBtn?.addEventListener('click', () => this.showHint());
     this.nextBtn?.addEventListener('click', () => this.nextQuestion());
+
+    this.setupKeyboardHandler();
+  }
+
+  private setupKeyboardHandler(): void {
+    this.keyboardHandler = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+
+      const key = e.key;
+
+      if (key >= '1' && key <= '9') {
+        e.preventDefault();
+        this.foldByOrder(parseInt(key, 10));
+        return;
+      }
+
+      if (key === ' ' || key === 'Spacebar') {
+        e.preventDefault();
+        this.foldNextStep();
+        return;
+      }
+
+      if (key === 'Backspace') {
+        e.preventDefault();
+        this.unfoldLastStep();
+        return;
+      }
+
+      if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown') {
+        e.preventDefault();
+        this.navigateModels(key);
+        return;
+      }
+
+      if (key === 'h' || key === 'H') {
+        e.preventDefault();
+        this.showHint();
+        return;
+      }
+
+      if (key === 'r' || key === 'R') {
+        e.preventDefault();
+        this.resetFolds();
+        return;
+      }
+
+      if (key === 'Enter') {
+        e.preventDefault();
+        if (this.state.gameStatus === 'playing' && this.submitBtn && !this.submitBtn.disabled) {
+          this.checkAnswer();
+        } else if (this.focusedModelIndex >= 0 && this.shuffledOptions[this.focusedModelIndex]) {
+          this.selectModel(this.shuffledOptions[this.focusedModelIndex]);
+        }
+        return;
+      }
+
+      if (key === 'n' || key === 'N') {
+        e.preventDefault();
+        if (this.nextBtn && this.nextBtn.style.display !== 'none') {
+          this.nextQuestion();
+        }
+        return;
+      }
+    };
+
+    window.addEventListener('keydown', this.keyboardHandler);
+  }
+
+  private foldByOrder(order: number): void {
+    if (!this.foldStateManager || this.state.gameStatus !== 'playing') return;
+
+    const line = this.foldStateManager.getFoldLines().find(l => l.order === order);
+    if (line) {
+      if (this.origamiSVG?.isFolded(line.id)) {
+        this.handleUnfold(line.id);
+      } else {
+        this.handleFold(line.id);
+      }
+    }
+  }
+
+  private foldNextStep(): void {
+    if (!this.foldStateManager || this.state.gameStatus !== 'playing') return;
+
+    const nextLine = this.foldStateManager.getNextFoldLine();
+    if (nextLine) {
+      this.handleFold(nextLine.id);
+    }
+  }
+
+  private unfoldLastStep(): void {
+    if (!this.foldStateManager || this.state.gameStatus !== 'playing') return;
+
+    const foldedIds = this.foldStateManager.getFoldedLineIds();
+    if (foldedIds.length > 0) {
+      const lastId = foldedIds[foldedIds.length - 1];
+      this.handleUnfold(lastId);
+    }
+  }
+
+  private navigateModels(direction: string): void {
+    if (this.shuffledOptions.length === 0) return;
+
+    const cols = 2;
+    const total = this.shuffledOptions.length;
+
+    if (this.focusedModelIndex < 0) {
+      this.focusedModelIndex = 0;
+    } else {
+      switch (direction) {
+        case 'ArrowRight':
+          this.focusedModelIndex = (this.focusedModelIndex + 1) % total;
+          break;
+        case 'ArrowLeft':
+          this.focusedModelIndex = (this.focusedModelIndex - 1 + total) % total;
+          break;
+        case 'ArrowDown':
+          this.focusedModelIndex = Math.min(this.focusedModelIndex + cols, total - 1);
+          break;
+        case 'ArrowUp':
+          this.focusedModelIndex = Math.max(this.focusedModelIndex - cols, 0);
+          break;
+      }
+    }
+
+    this.updateModelFocus();
+  }
+
+  private updateModelFocus(): void {
+    const cards = this.container.querySelectorAll('.model-card');
+    cards.forEach((card, idx) => {
+      const htmlCard = card as HTMLElement;
+      if (idx === this.focusedModelIndex) {
+        htmlCard.classList.add('keyboard-focus');
+      } else {
+        htmlCard.classList.remove('keyboard-focus');
+      }
+    });
   }
 
   private startGame(): void {
@@ -165,6 +322,7 @@ export class OrigamiGame {
   private setupModelOptions(question: Question): void {
     this.modelViewers.forEach(viewer => viewer.destroy());
     this.modelViewers = [];
+    this.focusedModelIndex = -1;
 
     const options = [question.correctModelId, ...question.distractorModelIds];
     this.shuffledOptions = this.rng.shuffle(options);
@@ -173,10 +331,12 @@ export class OrigamiGame {
       this.modelsContainer.innerHTML = '';
     }
 
-    this.shuffledOptions.forEach((modelId) => {
+    this.shuffledOptions.forEach((modelId, index) => {
       const modelCard = document.createElement('div');
       modelCard.className = 'model-card';
       modelCard.dataset.modelId = modelId;
+      modelCard.dataset.index = String(index);
+      modelCard.tabIndex = 0;
 
       const modelViewerContainer = document.createElement('div');
       modelViewerContainer.className = 'model-viewer';
@@ -189,6 +349,10 @@ export class OrigamiGame {
       modelCard.appendChild(modelLabel);
 
       modelCard.addEventListener('click', () => this.selectModel(modelId));
+      modelCard.addEventListener('mouseenter', () => {
+        this.focusedModelIndex = index;
+        this.updateModelFocus();
+      });
 
       this.modelsContainer?.appendChild(modelCard);
 
@@ -239,16 +403,22 @@ export class OrigamiGame {
     if (this.state.gameStatus !== 'playing') return;
 
     this.state.selectedModelId = modelId;
+    this.focusedModelIndex = this.shuffledOptions.indexOf(modelId);
 
     this.modelViewers.forEach(viewer => {
       viewer.setSelected(viewer.getModelId() === modelId);
     });
 
-    this.container.querySelectorAll('.model-card').forEach(card => {
+    this.container.querySelectorAll('.model-card').forEach((card, idx) => {
       const htmlCard = card as HTMLElement;
       htmlCard.classList.remove('selected');
       if (htmlCard.dataset.modelId === modelId) {
         htmlCard.classList.add('selected');
+      }
+      if (idx === this.focusedModelIndex) {
+        htmlCard.classList.add('keyboard-focus');
+      } else {
+        htmlCard.classList.remove('keyboard-focus');
       }
     });
 
@@ -311,10 +481,11 @@ export class OrigamiGame {
     this.state.stepsUsed = 0;
     this.state.gameStatus = 'playing';
     this.state.selectedModelId = null;
+    this.focusedModelIndex = -1;
 
     this.modelViewers.forEach(viewer => viewer.setSelected(false));
     this.container.querySelectorAll('.model-card').forEach(card => {
-      card.classList.remove('selected', 'correct');
+      card.classList.remove('selected', 'correct', 'keyboard-focus');
     });
 
     this.updateSubmitState();
@@ -432,6 +603,10 @@ export class OrigamiGame {
   }
 
   destroy(): void {
+    if (this.keyboardHandler) {
+      window.removeEventListener('keydown', this.keyboardHandler);
+      this.keyboardHandler = null;
+    }
     this.origamiSVG?.destroy();
     this.modelViewers.forEach(viewer => viewer.destroy());
     this.container.innerHTML = '';
